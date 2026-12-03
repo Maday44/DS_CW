@@ -13,27 +13,23 @@ defmodule Master do
   end
 
   def init(files, nR, parent) do
-
-    state = %{
-      parent: parent
-    }
+    nM = length(files)
 
     state = %{
       parent: parent,
       files: List.to_tuple(files),
-      nM: length(files),
+      nM: nM,
       nR: nR,
       idle: [],
+      map_output: %{},
+      reduce_output: %{},
+      running: %{},
       pendingM: Enum.to_list(0..(nM - 1)//1),
-      pendingR: Enum.to_list(0..(nR - 1)//1),
-      map_out: %{},
-      reduce_out: %{}
-      running: %{}
+      pendingR: Enum.to_list(0..(nR - 1)//1)
     }
 
     run(state)
   end
-
 
   def run(state) do
     state =
@@ -42,46 +38,52 @@ defmodule Master do
         {:idle, pid} ->
           IO.puts("Got idle from worker #{inspect(pid)}: handshake")
           Process.monitor(pid)
-          # TODO: add your code here
-          # Don't forget to return state at the end
-          state |> add_idle(pid) |> assign()
+          # woker avaiablehangle idle workers, worker end taks and is freed up again
+          free_worker(state, pid)
 
         # map worker completes
         {:map, pid, n, files} ->
           IO.puts("Got map task complete from worker #{inspect(pid)}")
-          # TODO: add your code here
-          # Don't forget to return state at the end
-          state = finish(state,pid)
 
-          state = if Map.has_key?(state.map_out, n) do state else
-          %{state | map_out: Map.put(state.map_out,n,files), 
-          pending_maps: List.delete(state.pending_maps, n)} end
-        
-        state |> add_idle(pid) |> assign()
+          state = finish(state, pid)
+
+          state =
+            if Map.has_key?(state.map_output, n) do
+              state
+            else
+              %{
+                state
+                | map_output: Map.put(state.map_output, n, files),
+                  pendingM: List.delete(state.pendingM, n)
+              }
+            end
+
+          free_worker(state, pid)
 
         # reduce worker completes
         {:reduce, pid, n, file} ->
           IO.puts("Got reduce task complete from worker #{inspect(pid)}")
-          # TODO: add your code here
-          # Don't forget to return state at the end
+
           state = finish(state, pid)
 
           state =
-            if Map.has_key?(state.reduce_out, n) do
+            if Map.has_key?(state.reduce_output, n) do
               state
             else
-              %{state | reduce_out: Map.put(state.reduce_out, n, file),
-                        pending_reduces: List.delete(state.pending_reduces, n)}
+              %{
+                state
+                | reduce_output: Map.put(state.reduce_output, n, file),
+                  pendingR: List.delete(state.pendingR, n)
+              }
             end
 
-          if map_size(state.reduce_out) == state.nR do
-            out = for r <- 0..(state.nR - 1)//1, do: Map.fetch!(state.reduce_out, r)
+          if map_size(state.reduce_output) == state.nR do
+            out = for r <- 0..(state.nR - 1)//1, do: Map.fetch!(state.reduce_output, r)
             send(state.parent, {:done, out})
             exit(:normal)
           end
 
-          state |> add_idle(pid) |> assign()
-
+          free_worker(state, pid)
 
         # failed worker
         {:DOWN, _, :process, pid, reason} ->
@@ -97,7 +99,7 @@ defmodule Master do
               assign(state)
           end
 
-        # straggler check (sent to ourselves by start_task/4)
+        # straggler check (sent to ourselves by start/4)
         {:timeout, pid, uid} ->
           case Map.get(state.running, pid) do
             {kind, n, ^uid, _timer} ->
@@ -109,12 +111,21 @@ defmodule Master do
             _ ->
               state
           end
+      end
 
-        end # receive
-
+    # receive
 
     run(state)
-  end # run
+  end
+
+  # run
+
+  # helper functions
+
+  # when worker become free
+  defp free_worker(state, pid) do
+    state |> add_idle(pid) |> assign()
+  end
 
   # worker reported back: forget its assignment and cancel the timer
   defp finish(state, pid) do
@@ -128,21 +139,21 @@ defmodule Master do
     end
   end
 
-  defp add_idle(state, pid) do
-    if pid in state.idle, do: state, else: %{state | idle: state.idle ++ [pid]}
-  end
-
-  # make an unfinished task pending again (at the front, so it is picked up first)
+  # makes the unfinished task pending again
   defp requeue(state, :map, n) do
-    if Map.has_key?(state.map_out, n) or n in state.pending_maps,
+    if Map.has_key?(state.map_output, n) or n in state.pendingM,
       do: state,
-      else: %{state | pending_maps: [n | state.pending_maps]}
+      else: %{state | pendingM: [n | state.pendingM]}
   end
 
   defp requeue(state, :reduce, n) do
-    if Map.has_key?(state.reduce_out, n) or n in state.pending_reduces,
+    if Map.has_key?(state.reduce_output, n) or n in state.pendingR,
       do: state,
-      else: %{state | pending_reduces: [n | state.pending_reduces]}
+      else: %{state | pendingR: [n | state.pendingR]}
+  end
+
+  defp add_idle(state, pid) do
+    if pid in state.idle, do: state, else: %{state | idle: state.idle ++ [pid]}
   end
 
   # hand pending tasks to idle workers: maps first, reduces only after ALL maps are done
@@ -150,21 +161,21 @@ defmodule Master do
 
   defp assign(%{idle: [pid | idle]} = state) do
     cond do
-      state.pending_maps != [] ->
-        [n | rest] = state.pending_maps
+      state.pendingM != [] ->
+        [n | rest] = state.pendingM
         send(pid, {:map, n, elem(state.files, n), state.nR})
-        assign(start_task(%{state | idle: idle, pending_maps: rest}, pid, :map, n))
+        assign(start(%{state | idle: idle, pendingM: rest}, pid, :map, n))
 
-      state.pending_reduces != [] and map_size(state.map_out) == state.nM ->
-        [r | rest] = state.pending_reduces
+      state.pendingR != [] and map_size(state.map_output) == state.nM ->
+        [r | rest] = state.pendingR
 
         rfiles =
           for m <- 0..(state.nM - 1)//1,
-              {^r, f} <- Map.fetch!(state.map_out, m),
+              {^r, f} <- Map.fetch!(state.map_output, m),
               do: f
 
         send(pid, {:reduce, r, rfiles})
-        assign(start_task(%{state | idle: idle, pending_reduces: rest}, pid, :reduce, r))
+        assign(start(%{state | idle: idle, pendingR: rest}, pid, :reduce, r))
 
       true ->
         state
@@ -172,9 +183,11 @@ defmodule Master do
   end
 
   # record the assignment and start its own 5s timer (every execution gets one)
-  defp start_task(state, pid, kind, n) do
+  defp start(state, pid, kind, n) do
     uid = make_ref()
     timer = Process.send_after(self(), {:timeout, pid, uid}, @timeout)
     %{state | running: Map.put(state.running, pid, {kind, n, uid, timer})}
+  end
 end
+
 # module

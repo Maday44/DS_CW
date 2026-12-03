@@ -1,5 +1,4 @@
 defmodule Worker do
-
   def init(mapf, reducef, hash, master) do
     state = %{
       mapf: mapf,
@@ -32,6 +31,7 @@ defmodule Worker do
 
           send(state.master, {:map, self(), n, list})
           state
+
         # Reduce task from the master
         {:reduce, n, files} ->
           IO.puts("Got reduce task from master")
@@ -50,10 +50,12 @@ defmodule Worker do
           File.write!(name, lines)
           send(state.master, {:reduce, self(), n, name})
           state
-
-
       end
 
     run(state)
+  end
+
+  defp pid_name do
+    self() |> :erlang.pid_to_list() |> List.to_string() |> String.replace(~r/[^0-9.]/, "")
   end
 end
