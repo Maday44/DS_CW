@@ -17,8 +17,7 @@ defmodule Worker do
         # Map task from the master
         {:map, n, file, nR} ->
           IO.puts("Got map task from master")
-          # TODO: add your code here
-          # Don't forget to return state at the end
+
           list =
             state.mapf.(file, File.read!(file))
             |> Enum.group_by(fn {k, _v} -> state.hash.(k, nR) end)
@@ -35,8 +34,7 @@ defmodule Worker do
         # Reduce task from the master
         {:reduce, n, files} ->
           IO.puts("Got reduce task from master")
-          # TODO: add your code here
-          # Don't forget to return state at the end
+
           lines =
             files
             |> Enum.flat_map(fn f -> f |> File.read!() |> :erlang.binary_to_term() end)

@@ -45,7 +45,7 @@ defmodule Master do
         {:map, pid, n, files} ->
           IO.puts("Got map task complete from worker #{inspect(pid)}")
 
-          state = finish(state, pid)
+          {state, matched?} = finish(state, pid, :map, n)
 
           state =
             if Map.has_key?(state.map_output, n) do
@@ -58,13 +58,13 @@ defmodule Master do
               }
             end
 
-          free_worker(state, pid)
+          if matched?, do: free_worker(state, pid), else: assign(state)
 
         # reduce worker completes
         {:reduce, pid, n, file} ->
           IO.puts("Got reduce task complete from worker #{inspect(pid)}")
 
-          state = finish(state, pid)
+          {state, matched?} = finish(state, pid, :reduce, n)
 
           state =
             if Map.has_key?(state.reduce_output, n) do
@@ -83,7 +83,7 @@ defmodule Master do
             exit(:normal)
           end
 
-          free_worker(state, pid)
+          if matched?, do: free_worker(state, pid), else: assign(state)
 
         # failed worker
         {:DOWN, _, :process, pid, reason} ->
@@ -127,15 +127,17 @@ defmodule Master do
     state |> add_idle(pid) |> assign()
   end
 
-  # worker reported back: forget its assignment and cancel the timer
-  defp finish(state, pid) do
-    case Map.pop(state.running, pid) do
-      {{_kind, _n, _uid, timer}, running} ->
+  # worker reported back: forget its assignment and cancel the timer only if it matches the active task
+  defp finish(state, pid, kind, n) do
+    case Map.get(state.running, pid) do
+      {^kind, ^n, _uid, timer} ->
         Process.cancel_timer(timer)
-        %{state | running: running}
+        {%{state | running: Map.delete(state.running, pid)}, true}
 
-      {nil, _} ->
-        state
+      nil ->
+        {state, true}
+      _other_tasks ->
+        {state, false}
     end
   end
 

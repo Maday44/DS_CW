@@ -15,7 +15,7 @@ defmodule MRSeq do
   def run_mr_job(prog, input_dir) do
     [mapf, reducef] = load_mr(prog)
     if mapf != nil && reducef != nil do
-      {_, files} = File.ls(input_dir)   # can assume files are there
+      {_, files} = File.ls(input_dir)
       files = files |> Enum.map(fn s -> input_dir <> "/" <> s end)
       intermediate = map_phase(files, mapf)
       output = reduce_phase(intermediate, reducef)
