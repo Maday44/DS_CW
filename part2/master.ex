@@ -136,6 +136,7 @@ defmodule Master do
 
       nil ->
         {state, true}
+
       _other_tasks ->
         {state, false}
     end

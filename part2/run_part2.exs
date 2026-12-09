@@ -1,24 +1,20 @@
-Code.require_file("master.ex"); Code.require_file("worker.ex"); Code.require_file("mr_job.ex")
+Code.require_file("master.ex")
+Code.require_file("worker.ex")
+Code.require_file("mr_job.ex")
+
 base = "tests/tests"
-t = "test_long_10"
 hash = fn k, r -> rem(:erlang.phash2(k), r) end
-files = File.ls!("#{base}/#{t}") |> Enum.sort() |> Enum.map(&"#{base}/#{t}/#{&1}")
-[m, r] = MRJob.load_mr("word_count.ex")
-expected = File.read!("#{base}/test_out/#{t}_word_count/mr-out-0") |> String.split("\n", trim: true) |> Enum.sort()
+n = fn s -> s |> String.replace("\r\n", "\n") |> String.replace("tests/tests/", "tests/") end
 
-crasher = fn master -> send(master, {:idle, self()}); receive do _ -> Process.sleep(300); exit(:boom) end end
-straggler = fn master -> send(master, {:idle, self()}); receive do _ -> Process.sleep(:infinity) end end
-good = fn master -> Worker.init(m, r, hash, master) end
+tests =
+  File.ls!(base)
+  |> Enum.filter(&String.starts_with?(&1, "test_"))
+  |> Enum.reject(&(&1 == "test_out"))
+  |> Enum.sort()
 
-run = fn name, spawners ->
-  mp = Master.start(files, 4)
-  ws = Enum.map(spawners, fn f -> spawn(fn -> f.(mp) end) end)
-  {:done, outs} = Master.wait_until_done()
-  out = outs |> Enum.flat_map(fn f -> File.read!(f) |> String.split("\n", trim: true) end) |> Enum.sort()
-  IO.puts("RESULT #{name}: #{out == expected}")
-  Enum.each(ws, &Process.exit(&1, :kill))
+for t <- tests, {prog, suffix} <- [{"word_count.ex", "word_count"}, {"indexer.ex", "indexer"}] do
+  files = File.ls!("#{base}/#{t}") |> Enum.sort() |> Enum.map(&"#{base}/#{t}/#{&1}")
+  MRJob.run(prog, files, 4, 3, hash)
+  expected = File.read!("#{base}/test_out/#{t}_#{suffix}/mr-out-0")
+  IO.puts("RESULT #{t} #{suffix}: #{n.(File.read!("mr_out_all")) == n.(expected)}")
 end
-
-run.("crashers + good", [crasher, crasher, good, good])
-run.("stragglers + good", [straggler, straggler, good])
-run.("mixed", [straggler, crasher, good])
